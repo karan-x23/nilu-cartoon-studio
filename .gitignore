@@ -1,0 +1,7 @@
+__pycache__/
+output/
+.venv/
+.env
+client_secrets.json
+token.json
+*.pending
