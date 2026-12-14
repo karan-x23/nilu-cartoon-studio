@@ -1,0 +1,49 @@
+name: V3 character and neural voice smoke test
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'engine_v3.py'
+      - '.github/workflows/v3-test.yml'
+permissions:
+  contents: read
+jobs:
+  sample-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install cloud test dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y ffmpeg espeak-ng fonts-noto-core libcairo2 libsndfile1
+          python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install -r requirements.txt "kokoro>=0.9.4,<1" soundfile cairosvg numpy
+      - name: Test V3 rig and Hindi neural audio
+        run: |
+          python -m py_compile engine_v3.py
+          python engine_v3.py
+          python - <<'PY'
+          import json, pathlib, subprocess
+          from PIL import Image
+          video = next(pathlib.Path('output').glob('v3-*/episode.mp4'))
+          report = json.loads((video.parent/'quality.json').read_text())
+          assert report['sample_only'] and not report['uploaded']
+          assert report['voice']=='Kokoro-82M Hindi'
+          assert report['duration_seconds']>=20, report
+          streams=json.loads(subprocess.check_output(['ffprobe','-v','error','-show_streams','-of','json',str(video)]))['streams']
+          assert any(s['codec_type']=='audio' for s in streams)
+          assert any(s['codec_type']=='video' and s['width']==1920 and s['height']==1080 and s['r_frame_rate']=='24/1' for s in streams)
+          Image.open(video.parent/'thumbnail.jpg').verify()
+          print(report)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v3-neural-voice-sample
+          path: output/v3-*/
+          retention-days: 3
