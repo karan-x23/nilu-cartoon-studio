@@ -4,12 +4,13 @@ on:
   push:
     paths:
       - 'engine_v3.py'
+      - 'production.py'
       - '.github/workflows/v3-test.yml'
 permissions:
   contents: read
 jobs:
   sample-test:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
@@ -20,13 +21,30 @@ jobs:
           python-version: '3.12'
       - name: Install cloud test dependencies
         run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources
           sudo apt-get update -qq
           sudo apt-get install -y ffmpeg espeak-ng fonts-noto-core libcairo2 libsndfile1
           python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
-          python -m pip install -r requirements.txt "kokoro>=0.9.4,<1" soundfile cairosvg numpy
+          python -m pip install -r requirements.txt "kokoro>=0.9.4,<1" "misaki[en]" soundfile cairosvg numpy
       - name: Test V3 rig and Hindi neural audio
         run: |
-          python -m py_compile engine_v3.py
+          python -m py_compile engine_v3.py production.py
+          python - <<'PY'
+          import tempfile
+          from pathlib import Path
+          from production import Ledger, digest
+          from engine_v3 import sample
+          s=sample();s['premise']='A fictional homework machine story'
+          with tempfile.TemporaryDirectory() as d:
+              p=Path(d)/'episodes.json'
+              Ledger(p).reserve(s)
+              try:
+                  Ledger(p).reserve(s)
+              except ValueError:
+                  pass
+              else:
+                  raise AssertionError('duplicate episode not blocked')
+          PY
           python engine_v3.py
           python - <<'PY'
           import json, pathlib, subprocess
