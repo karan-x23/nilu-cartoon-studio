@@ -1,0 +1,50 @@
+name: Cartoon engine smoke test
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'engine.py'
+      - 'uploader.py'
+      - 'requirements.txt'
+      - 'config.json'
+      - '.github/workflows/test.yml'
+permissions:
+  contents: read
+jobs:
+  smoke-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install test dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y ffmpeg espeak-ng fonts-noto-core
+          python -m pip install -r requirements.txt
+      - name: Compile and render fixture
+        run: |
+          python -m py_compile engine.py uploader.py
+          python engine.py --demo
+          python - <<'PY'
+          import json, pathlib, subprocess
+          from PIL import Image
+          video = next(pathlib.Path('output').glob('*/episode.mp4'))
+          data = json.loads(subprocess.check_output(['ffprobe','-v','error','-show_streams','-show_format','-of','json',str(video)]))
+          streams = data['streams']
+          assert any(s['codec_type']=='video' and s['width']==1920 and s['height']==1080 for s in streams)
+          assert any(s['codec_type']=='audio' for s in streams)
+          assert float(data['format']['duration']) > 1
+          Image.open(video.parent/'thumbnail.jpg').verify()
+          assert not (video.parent/'upload.json').exists()
+          print('Render smoke test passed')
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: demo-test-output
+          path: output/
+          retention-days: 3
