@@ -4,6 +4,8 @@ on:
   push:
     paths:
       - 'engine.py'
+      - 'engine_v2.py'
+      - 'V2.md'
       - 'uploader.py'
       - 'requirements.txt'
       - 'config.json'
@@ -28,8 +30,18 @@ jobs:
           python -m pip install -r requirements.txt
       - name: Compile and render fixture
         run: |
-          python -m py_compile engine.py uploader.py
-          python engine.py --demo
+          python -m py_compile engine.py engine_v2.py uploader.py
+          python engine_v2.py --demo
+          python - <<'PY'
+          from engine_v2 import require_duration
+          try:
+              require_duration(599.9)
+          except ValueError:
+              pass
+          else:
+              raise AssertionError('short episode must be blocked')
+          require_duration(600)
+          PY
           python - <<'PY'
           import json, pathlib, subprocess
           from PIL import Image
@@ -41,6 +53,10 @@ jobs:
           assert float(data['format']['duration']) > 1
           Image.open(video.parent/'thumbnail.jpg').verify()
           assert not (video.parent/'upload.json').exists()
+          report = json.loads((video.parent/'quality.json').read_text())
+          assert report['demo'] and not report['uploaded']
+          assert report['voice_backend'] == 'espeak-test'
+          assert any(s.get('r_frame_rate')=='24/1' for s in streams if s['codec_type']=='video')
           print('Render smoke test passed')
           PY
       - uses: actions/upload-artifact@v4
