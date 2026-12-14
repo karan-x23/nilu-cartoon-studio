@@ -78,7 +78,52 @@ def lock(state):
     os.close(fd)
     try: yield
     finally: p.unlink(missing_ok=True)
+def gemini_ask(prompt):
+    import urllib.request, urllib.error
+    key=os.environ.get('GEMINI_API_KEY')
+    if not key: raise RuntimeError('Set GEMINI_API_KEY in Colab Secrets')
+    model=os.environ.get('GEMINI_MODEL','gemini-3.5-flash')
+    if not re.fullmatch(r'gemini-[a-zA-Z0-9.\-]+',model): raise ValueError('Invalid Gemini model')
+    payload={'contents':[{'parts':[{'text':prompt}]}],'generationConfig':{'responseMimeType':'application/json','maxOutputTokens':16384,'temperature':0.8}}
+    req=urllib.request.Request('https://generativelanguage.googleapis.com/v1beta/models/'+model+':generateContent',data=json.dumps(payload).encode(),headers={'Content-Type':'application/json','x-goog-api-key':key})
+    try:
+        with urllib.request.urlopen(req,timeout=240) as r: result=json.load(r)
+    except urllib.error.HTTPError as ex:
+        # Never log headers, URL credentials, or API key. Stop on quota or billing errors.
+        raise RuntimeError(f'Gemini HTTP {ex.code}: check AI Studio model availability, free-tier quota and key permissions. No automatic paid fallback.') from None
+    candidates=result.get('candidates',[])
+    if not candidates or candidates[0].get('finishReason')!='STOP': raise RuntimeError('Gemini did not return a complete script response')
+    raw=''.join(p.get('text','') for p in candidates[0].get('content',{}).get('parts',[]) if not p.get('thought'))
+    return json.loads(raw)
+
+def gemini_story(c,history,attempt=0):
+    prior=[{'title':r['title'],'premise':r['premise']} for r in history[-30:]]
+    print('[Script 1/5] Writing a fresh plot outline with Gemini',flush=True)
+    outline=gemini_ask(f"""Original Hindi family comedy, 10–15 minutes, no existing franchise or homework-machine plot.
+Cast: Nilu mischievous kid, Mira clever friend, Teju inventor, Maa practical mother, Papa funny father.
+Avoid earlier plots: {json.dumps(prior,ensure_ascii=False)}. Fresh seed {uuid.uuid4()}.
+Return JSON title, description, premise, beats: exactly 12 chronological objects, each with place from {PLACES}, prop from {PROPS}, summary of a distinct plot event. At least two locations. Funny escalation, visual jokes, and satisfying ending.""")
+    beats=outline.get('beats',[])
+    if len(beats)!=12 or any(b.get('place') not in PLACES or b.get('prop') not in PROPS for b in beats): raise ValueError('Invalid Gemini outline')
+    lines=[]
+    for batch in range(4):
+        first=batch*3+1
+        print(f'[Script {batch+2}/5] Writing scenes {first}–{first+2}',flush=True)
+        result=gemini_ask(f"""Write original Hindi dialogue for scenes {first}, {first+1}, {first+2} ONLY.
+Entire outline, in order: {json.dumps(beats,ensure_ascii=False)}.
+Previous ending: {json.dumps(lines[-3:],ensure_ascii=False)}.
+Return JSON with scenes: exactly three objects, each with scene (integer) and lines (13–16 dialogue objects). Each line has speaker and listener from {CAST}, different from each other; action from {ACTIONS}; camera from {CAMERAS}; text in Hindi, 12–16 words, 25–200 characters. Natural comedy dialogue, no repeated lines, no directions inside dialogue. Keep plot moving. Use consistent locations and props as in outline. No filler.""")
+        part=result.get('scenes',[])
+        if [b.get('scene') for b in part]!=list(range(first,first+3)): raise ValueError('Wrong scene numbers')
+        for b in part:
+            i=b['scene']; group=b.get('lines',[])
+            if not 13<=len(group)<=16: raise ValueError(f'Incomplete scene {i}')
+            for l in group: l.update(scene=i,place=beats[i-1]['place'],prop=beats[i-1]['prop'])
+            lines.extend(group)
+    return validate(dict(title=outline['title'],description=outline['description'],premise=outline['premise'],lines=lines))
+
 def new_story(c,history,attempt=0):
+    if os.environ.get('STORY_BACKEND')=='gemini': return gemini_story(c,history,attempt)
     prior=[{'title':r['title'],'premise':r['premise']} for r in history[-30:]]
     prompt=f'''Write an ORIGINAL Hindi family comedy, NOT an existing cartoon or a homework-machine story.
 Characters: Nilu mischievous kid; Mira clever friend; Teju inventor; Maa practical mother; Papa funny father.
@@ -174,14 +219,24 @@ def main():
         ledger=Ledger(state/'episodes.json');c=e.config()
         if a.script: s=validate(json.loads(Path(a.script).read_text(encoding='utf-8')))
         else:
-            for i in range(3):
+            attempts=1 if os.environ.get('STORY_BACKEND')=='gemini' else 3
+            for i in range(attempts):
                 try:
                     s=new_story(c,ledger.rows,i);ledger.check(s);break
                 except ValueError:
-                    if i==2: raise
+                    if i==attempts-1: raise
         row=ledger.reserve(s)
         folder=state/'episodes'/row['episode_id']
-        e.validate=validate;e.frame=frame;e.voice=voice
+        scripts=state/'scripts';scripts.mkdir(exist_ok=True)
+        (scripts/(row['episode_id']+'.json')).write_text(json.dumps(s,ensure_ascii=False,indent=2),encoding='utf-8')
+        print(f'[Render] Script saved; {len(s["lines"])} dialogue turns',flush=True)
+        count=0
+        def tracked_voice(text,speaker,out,c):
+            nonlocal count
+            count+=1
+            print(f'[Voice + animation] Dialogue {count}/{len(s["lines"])}',flush=True)
+            return voice(text,speaker,out,c)
+        e.validate=validate;e.frame=frame;e.voice=tracked_voice
         try:
             video=e.render(s,c,folder);report=quality(video,c)
             (folder/'quality.json').write_text(json.dumps(report,indent=2),encoding='utf-8')
