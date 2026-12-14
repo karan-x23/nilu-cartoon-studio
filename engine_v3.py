@@ -125,7 +125,11 @@ def frame(l,other,t,level,f):
     if l['action']=='walk' and speaker=='mira': mx=720-min(t/2,1)*90
     rig=character('nilu',nx,432,t,speaker=='nilu',level,l['action'] if speaker=='nilu' else 'idle',1)
     rig+=character('mira',mx,432,t,speaker=='mira',level,l['action'] if speaker=='mira' else 'idle',-1)
-    im.alpha_composite(raster(rig))
+    # Story prop: a cardboard invention box with a visible sock after the reveal.
+    prop=path('M425 376L527 376L540 441L435 448Z','#c99a65')+path('M425 376L462 351L553 355L527 376Z','#e7c090')+path('M462 351L468 369L527 376L553 355','none','#866247',2)
+    if l['action']=='surprise' or l['action']=='laugh':
+        prop+=path('M474 354L477 319Q490 310 501 320L498 342L516 342Q528 350 517 358L488 359Z','#7594aa')+path('M477 321L500 324','none','#f1e8d8',5)
+    im.alpha_composite(raster(prop+rig))
     if l['camera']=='close':
         cx=nx if speaker=='nilu' else mx
         cw=560;ch=315; x0=max(0,min(W-cw,int(cx-cw/2)))
